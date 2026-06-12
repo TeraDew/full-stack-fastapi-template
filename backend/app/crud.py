@@ -4,7 +4,18 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.core.security import get_password_hash, verify_password
-from app.models import Item, ItemCreate, User, UserCreate, UserUpdate
+from app.models import (
+    CleanCoordsModel,
+    ControlPoint,
+    ControlPointCreate,
+    Item,
+    ItemCreate,
+    Tag,
+    TagCreate,
+    User,
+    UserCreate,
+    UserUpdate,
+)
 
 
 def create_user(*, session: Session, user_create: UserCreate) -> User:
@@ -66,3 +77,37 @@ def create_item(*, session: Session, item_in: ItemCreate, owner_id: uuid.UUID) -
     session.commit()
     session.refresh(db_item)
     return db_item
+
+
+def create_tag(*, session: Session, tag_in: TagCreate, owner_id: uuid.UUID) -> Tag:
+    db_tag = Tag.model_validate(tag_in, update={"owner_id": owner_id})
+    session.add(db_tag)
+    session.commit()
+    session.refresh(db_tag)
+    return db_tag
+
+
+def create_control_point(
+    *,
+    session: Session,
+    control_point_in: ControlPointCreate,
+    owner_id: uuid.UUID,
+    tag_ids: list[uuid.UUID],
+) -> ControlPoint:
+    clean_data = control_point_in.model_validate(control_point_in).model_dump(
+        mode="json"
+    )
+
+    db_tags = []
+    if tag_ids:
+        statement = select(Tag).where(Tag.id.in_(tag_ids))
+        db_tags = session.scalars(statement).all()
+    db_control_point = ControlPoint.model_validate(
+        clean_data, update={"owner_id": owner_id}
+    )
+    db_control_point.tags.extend(db_tags)
+
+    session.add(db_control_point)
+    session.commit()
+    session.refresh(db_control_point)
+    return db_control_point
