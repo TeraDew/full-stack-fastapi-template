@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
+from app import crud
 from app.core.config import settings
 from tests.utils.control_point import create_random_control_point
 from tests.utils.tag import create_random_tag
@@ -144,6 +145,32 @@ def test_read_control_points_permission_isolation(
         assert item["id"] != str(other_cp.id)
 
 
+def test_read_control_points_as_superuser_sees_specific_other_points(
+    client: TestClient,
+    db: Session,
+    superuser_token_headers: dict[str, str],
+    normal_user_token_headers: dict[str, str],
+) -> None:
+    normal_user = crud.get_user_by_email(session=db, email=settings.EMAIL_TEST_USER)
+    assert normal_user is not None
+    other_cp_1 = create_random_control_point(db, owner_id=normal_user.id)
+    other_cp_2 = create_random_control_point(db, owner_id=normal_user.id)
+
+    response = client.get(
+        f"{settings.API_V1_STR}/control-points/",
+        headers=superuser_token_headers,
+    )
+    assert response.status_code == 200
+    content = response.json()
+
+    assert len(content["data"]) >= 2
+
+    cp_list = [x["id"] for x in content["data"]]
+
+    assert str(other_cp_1.id) in cp_list
+    assert str(other_cp_2.id) in cp_list
+
+
 def test_update_control_point_and_tags(
     client: TestClient, superuser_token_headers: dict[str, str], db: Session
 ) -> None:
@@ -182,6 +209,36 @@ def test_update_control_point_and_tags(
     returned_tag_ids = [t["id"] for t in content_get["tags"]]
     assert str(new_tag.id) in returned_tag_ids
     assert str(old_tag.id) not in returned_tag_ids
+
+
+def test_update_control_point_and_tags_permission_isolation(
+    client: TestClient, normal_user_token_headers: dict[str, str], db: Session
+) -> None:
+    # 1. 创建带有一个旧标签的控制点
+    old_tag = create_random_tag(db)
+    new_tag = create_random_tag(db)
+    cp = create_random_control_point(db, tag_ids=[old_tag.id])
+
+    # 2. 更新控制点名字，并更改绑定的标签为 new_tag
+    update_data = {
+        "pt_title": "新改的控制点名称",
+        "tag_ids": [
+            str(new_tag.id)
+        ],  # 你的路由代码里有对入参 tag_ids 的 pop 和清除逻辑
+        "clean_coords": {
+            "x": 241500.0,  # 标准的 float
+            "y": 405000.0,
+        },
+    }
+
+    response = client.put(
+        f"{settings.API_V1_STR}/control-points/{cp.id}",
+        headers=normal_user_token_headers,
+        json=update_data,
+    )
+    assert response.status_code == 403
+    content = response.json()
+    assert content["detail"] == "Not enough permissions"
 
 
 def test_delete_control_point(
