@@ -80,7 +80,15 @@ def create_item(*, session: Session, item_in: ItemCreate, owner_id: uuid.UUID) -
 
 
 def create_tag(*, session: Session, tag_in: TagCreate, owner_id: uuid.UUID) -> Tag:
+    tag_data=tag_in.model_dump()
+    user_ids=tag_data.pop("shared_user_ids",[])
+
     db_tag = Tag.model_validate(tag_in, update={"owner_id": owner_id})
+
+    if user_ids:
+        statement = select(User).where(User.id.in_(user_ids))
+        db_users = session.scalars(statement).all()
+        db_tag.shared_users.extend(db_users)
     session.add(db_tag)
     session.commit()
     session.refresh(db_tag)

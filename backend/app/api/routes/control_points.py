@@ -2,19 +2,21 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import or_
 from sqlmodel import col, func, select
 
 from app import crud
 from app.api.deps import CurrentUser, SessionDep
 from app.models import (
-    CleanCoordsModel,
     ControlPoint,
     ControlPointCreate,
     ControlPointPublic,
     ControlPointsPublic,
+    ControlPointTagLink,
     ControlPointUpdate,
     Message,
     Tag,
+    UserTagLink,
 )
 
 router = APIRouter(prefix="/control-points", tags=["control-points"])
@@ -41,14 +43,29 @@ def read_control_points(
 
     else:
         count_statement = (
-            select(func.count())
+            select(func.count(func.distinct(ControlPoint.id)))
             .select_from(ControlPoint)
-            .where(ControlPoint.owner_id == current_user.id)
+            .outerjoin(ControlPointTagLink)
+            .outerjoin(UserTagLink, ControlPointTagLink.tag_id == UserTagLink.tag_id)
+            .where(
+                or_(
+                    ControlPoint.owner_id == current_user.id,
+                    UserTagLink.user_id == current_user.id,
+                )  # type: ignore[arg-type]
+            )
         )
         count = session.exec(count_statement).one()
         statement = (
             select(ControlPoint)
-            .where(ControlPoint.owner_id == current_user.id)
+            .outerjoin(ControlPointTagLink)
+            .outerjoin(UserTagLink, ControlPointTagLink.tag_id == UserTagLink.tag_id)
+            .where(
+                or_(
+                    ControlPoint.owner_id == current_user.id,
+                    UserTagLink.user_id == current_user.id,
+                )
+            )
+            .group_by(ControlPoint.id)
             .order_by(col(ControlPoint.created_at).desc())
             .offset(skip)
             .limit(limit)
@@ -72,7 +89,11 @@ def read_control_point(session: SessionDep, current_user: CurrentUser, id: uuid.
     if not control_point:
         raise HTTPException(status_code=404, detail="Control point not found")
     if not current_user.is_superuser and (control_point.owner_id != current_user.id):
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+        allowed_user_ids = {
+            u.id for tag in control_point.tags for u in tag.shared_users
+        }
+        if current_user.id not in allowed_user_ids:
+            raise HTTPException(status_code=403, detail="Not enough permissions")
     return control_point
 
 
@@ -121,7 +142,7 @@ def update_control_point(
     if clean_coords_val is not None and isinstance(clean_coords_val, dict):
         current_coords = db_control_point.clean_coords or {}
         merged_coords = current_coords | clean_coords_val
-        update_dict["clean_coords"]=merged_coords
+        update_dict["clean_coords"] = merged_coords
 
     if "tag_ids" in update_dict:
         tag_ids = update_dict.pop("tag_ids")

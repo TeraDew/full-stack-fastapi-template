@@ -2,10 +2,20 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from sqlalchemy import or_
 from sqlmodel import col, func, select
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Message, Tag, TagCreate, TagPublic, TagsPublic, TagUpdate
+from app.models import (
+    Message,
+    Tag,
+    TagCreate,
+    TagPublic,
+    TagsPublic,
+    TagUpdate,
+    User,
+    UserTagLink,
+)
 
 router = APIRouter(prefix="/tags", tags=["tags"])
 
@@ -27,14 +37,27 @@ def read_tags(
         tags = session.exec(statement).all()
     else:
         count_statement = (
-            select(func.count())
+            select(func.count(func.distinct(Tag.id)))
             .select_from(Tag)
-            .where(Tag.owner_id == current_user.id)
+            .outerjoin(UserTagLink)
+            .where(
+                or_(
+                    Tag.owner_id == current_user.id,
+                    UserTagLink.user_id == current_user.id,
+                )
+            )
         )
         count = session.exec(count_statement).one()
         statement = (
             select(Tag)
-            .where(Tag.owner_id == current_user.id)
+            .outerjoin(UserTagLink)
+            .where(
+                or_(
+                    Tag.owner_id == current_user.id,
+                    UserTagLink.user_id == current_user.id,
+                )
+            )
+            .group_by(Tag.id)
             .order_by(col(Tag.created_at).desc())
             .offset(skip)
             .limit(limit)
@@ -53,7 +76,11 @@ def read_tag(session: SessionDep, current_user: CurrentUser, id: uuid.UUID) -> A
     tag = session.get(Tag, id)
     if not tag:
         raise HTTPException(status_code=404, detail="Tag not found")
-    if not current_user.is_superuser and (tag.owner_id != current_user.id):
+    if (
+        not current_user.is_superuser
+        and (tag.owner_id != current_user.id)
+        and current_user not in tag.shared_users
+    ):
         raise HTTPException(status_code=403, detail="Not enough permissions")
     return tag
 
@@ -89,6 +116,14 @@ def update_tag(
     if not current_user.is_superuser and (tag.owner_id != current_user.id):
         raise HTTPException(status_code=403, detail="Not enough permissions")
     update_dict = tag_in.model_dump(exclude_unset=True)
+
+    if "shared_user_ids" in update_dict:
+        user_ids = update_dict.pop("shared_user_ids")
+        statement = select(User).where(User.id.in_(user_ids))
+        db_users = session.scalars(statement).all()
+        tag.shared_users.clear()
+        tag.shared_users.extend(db_users)
+
     tag.sqlmodel_update(update_dict)
     session.add(tag)
     session.commit()
